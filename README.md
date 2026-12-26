@@ -1,25 +1,29 @@
-# perceptual-bark
+# bark
+
+Version 0.1.0
 
 Haitsma–Kalker audio fingerprints in Rust using the libpHash Bark band mapping.
+
+[**Benchmark results**](#performance) · **15.34× to 31.52× speedup** over the reference across 4 inputs. Rust used **93.48% to 96.83% less time** per call. All 4 outputs matched.
 
 ## Usage
 
 Add the library to a Rust project with Cargo.
 
 ```sh
-cargo add --git https://github.com/3esmit/perceptual-bark.git perceptual-bark
+cargo add --git https://github.com/3esmit/rust-bark.git --branch codex/hash-compatibility-benchmarks bark
 ```
 
 ```rust
 let silence = vec![0u8; 8000 * 4 * 8];
-let signature = perceptual_bark::hash(&silence).unwrap();
+let signature = bark::hash(&silence).unwrap();
 ```
 
 Pass nonempty, headerless mono PCM at 8000 Hz as finite little-endian `f32` samples. The byte count must be a multiple of four.
 
 The `Vec<u32>` contains one word per complete 2048-sample frame. Shorter inputs yield an empty vector. Compare aligned sequences by averaging the Hamming distance between corresponding words.
 
-Frames advance by 256 samples, or 32 ms. Each bit records whether the difference between two adjacent Bark bands increased from the previous frame. The lowest pair occupies the most significant bit.
+Frames advance by 256 samples, or 32 ms. Each bit records whether the difference between two adjacent Bark bands increases from one frame to the next. The lowest pair occupies the most significant bit.
 
 ## Numerical compatibility
 
@@ -27,30 +31,32 @@ The implementation is single-threaded Rust. On x86-64, `multiversion` selects an
 
 The 2,048-point radix-2 FFT combines two consecutive stages per pass, preserving the arithmetic order and positive phase used by libpHash's `ph_fft.cpp`. The first 513 magnitudes contribute to the 33 bands. A compensated hypotenuse calculation preserves the small residual that matters when a direct square root of the sum of squares rounds differently. Only the window, FFT plan and Bark weights are reused between calls.
 
-The comparison is strict even when adjacent frames have equal theoretical energy. In particular, a time reversal with a sign inversion can turn small differences in the floating-point math library into different bits. The tests include reference words from libpHash on Linux x86-64 for two such signals.
+The comparison is strict even when adjacent frames have equal theoretical energy. In particular, a time reversal with a sign inversion can turn small differences in the floating-point math library into different bits.
 
-## Implementation notes
+## Performance
 
-libpHash scans 1,024 magnitudes for each band, with zero weights above bin 512. Rust groups the 33 weights for each active bin together, so one pass updates all bands while preserving the order of additions within each band. It compares the current and previous band differences directly, keeping libpHash’s strict rule that a tie clears the bit.
+Times are medians per call. **Time vs. reference** shows the percentage of time saved or added. **Speedup** is reference time divided by Rust time. Values above 1× favor Rust.
 
-## Performance and resource use
+### `hash` vs. libpHash
 
-The v7 run checked all 4 cases below against freshly executed references and the v6 outputs. The v6 column gives the earlier Rust median for the same input. The two runs were independent, so changes between releases also reflect machine load.
+| Input | Time vs. reference | Speedup | Rust (µs) | Reference (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| 4 s noise | **96.83% less** | 31.52× | 2,242.365 | 70,675.613 |
+| 8 s filtered noise | **94.32% less** | 17.62× | 4,967.628 | 87,524.196 |
+| 8 s gated noise | **93.48% less** | 15.34× | 4,787.845 | 73,422.694 |
+| 16 s mixed noise | **95.45% less** | 21.98× | 10,246.011 | 225,254.207 |
 
-Tests used Rust 1.90.0 in release mode on Linux x86-64 with an Intel Xeon Platinum 8370C. Each process ran on one logical CPU. Different cases could run concurrently. Times are per call. The inputs are mono PCM at 8 kHz in float32.
+<details>
+<summary>hash — latency, throughput, CPU, memory, allocations and I/O</summary>
 
-CPU is mean process time per call. Peak RSS includes the input, libraries and runtime. PSS counts a proportional share of resident pages. VM includes virtual reservations. Rust used one thread.
+Each row uses 51 warm Rust calls and 21 reference calls. CPU is mean process time per call. Peak RSS includes the input, libraries and runtime. PSS counts a proportional share of resident pages. VM includes virtual reservations.
 
-### `hash` and libpHash e5bdad184
-
-All 4 outputs matched. Rust had a lower median in 4 of 4 cases. Each row uses 51 warm Rust calls and 21 reference calls. A ratio above 1 favors Rust.
-
-| Input | v6 µs | v7 µs | v7 p95 µs | Ref µs | Ref p95 µs | Ref / Rust | Calls/s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4 s noise | 1285.4 | 2242.4 | 3309.9 | 70,676 | 174,384 | 31.518× | 446.0 |
-| 8 s filtered noise | 2644.1 | 4967.6 | 8328.0 | 87,524 | 152,729 | 17.619× | 201.3 |
-| 8 s gated noise | 2701.6 | 4787.8 | 6582.9 | 73,423 | 130,196 | 15.335× | 208.9 |
-| 16 s mixed noise | 5438.9 | 10,246 | 14,891 | 225,254 | 426,180 | 21.985× | 97.60 |
+| Input | Rust p95 µs | Ref p95 µs | Rust calls/s |
+| --- | ---: | ---: | ---: |
+| 4 s noise | 3309.9 | 174,384 | 446.0 |
+| 8 s filtered noise | 8328.0 | 152,729 | 201.3 |
+| 8 s gated noise | 6582.9 | 130,196 | 208.9 |
+| 16 s mixed noise | 14,891 | 426,180 | 97.60 |
 
 | Input | CPU µs | Ref CPU µs | Peak RSS MiB | Ref RSS MiB | End PSS MiB | Peak VM MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -58,9 +64,6 @@ All 4 outputs matched. Rust had a lower median in 4 of 4 cases. Each row uses 51
 | 8 s filtered noise | 4890.9 | 99,562 | 2.41 | 2.40 | 1.65 | 7.59 |
 | 8 s gated noise | 5488.8 | 86,171 | 2.35 | 2.40 | 1.59 | 7.59 |
 | 16 s mixed noise | 10,528 | 247,182 | 2.72 | 2.64 | 1.96 | 7.84 |
-
-<details>
-<summary>Rust allocations, throughput and operating system counters</summary>
 
 Each heap column is in bytes. The allocation counts separate new allocations and reallocations. Growth sums requests plus positive resize increments. Output is live heap held by the returned value.
 
@@ -103,22 +106,19 @@ Disk traffic, block I/O operations and scheduling counters below cover the full 
 <details>
 <summary>Measurement method</summary>
 
-The Rust timer covers the public call on in-memory input after five warm-ups. It excludes startup, input loading, result checks and destruction. First call reports one cold measurement. A separate CPU batch includes result destruction. Calls/s is the reciprocal of the median. The p95 column uses nearest rank.
+Tests used Rust 1.90.0 in release mode on Linux x86-64 with an Intel Xeon Platinum 8370C. Each process used one logical CPU. Different inputs could run concurrently.
 
-A separate Rust executable records live heap bytes above the pre-call baseline. The input, stack space and allocator overhead are excluded. All 11 warm allocation checks agreed. Exact agreement applies to the cases and reference versions shown.
+The inputs are mono PCM at 8 kHz in float32.
 
-</details>
+The Rust timer covers the public call on in-memory input after five warm-ups. It excludes startup, input loading, result checks and destruction. The CPU batch includes result destruction. Calls/s is the reciprocal of the median. The p95 column uses nearest rank.
 
-<details>
-<summary>Other implementations in the earlier benchmark</summary>
-
-The following timings come from the previous comparison on its standard input. They are kept separate because the measurement sessions and some output formats differ.
-
-| Earlier input | Implementation | Median µs | p95 µs | Output or scope |
-| --- | --- | ---: | ---: | ---: |
-| Filtered noise (8s, 8000 Hz) | pHash 0.9.6 (C++ and C) | 110,752 | 153,468 | 469 vs 243 words |
+A separate Rust executable measures live heap bytes above the pre-call baseline. Input, stack space and allocator overhead are excluded. All 11 warm allocation checks agreed. Exact agreement applies to the inputs and reference profiles shown.
 
 </details>
+
+## Implementation notes
+
+libpHash scans 1,024 magnitudes for each band, with zero weights above bin 512. Rust groups the 33 weights for each active bin together, so one pass updates all bands while preserving the order of additions within each band. It compares the band differences in consecutive frames directly, keeping libpHash’s strict rule that a tie clears the bit.
 
 ## Development
 
@@ -126,8 +126,8 @@ Run `cargo test --all-features` with Rust 1.90 or later.
 
 ## References
 
-- <https://github.com/aetilius/pHash/tree/e5bdad184f88c6d0e43f188c634b5e2e10ab7779/src>
+- [pHash reference source](https://github.com/aetilius/pHash/tree/e5bdad184f88c6d0e43f188c634b5e2e10ab7779/src)
 
 ## Origin and license
 
-Original Rust implementation at revision `cf2593cf24a7f5633393ce2afda87690086749eb`. See [AGPL-3.0-or-later](https://github.com/3esmit/perceptual-bark/blob/0b0b0992253c7d880aac6aa4da38dc662365e302/LICENSE).
+This Rust implementation is licensed under [AGPL-3.0-or-later](https://github.com/3esmit/rust-bark/blob/main/LICENSE).
