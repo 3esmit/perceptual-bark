@@ -8,4 +8,4 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/3esmit/perceptual-bark"
 
 [dependencies]
-rustfft = "6.4"
+multiversion = "=0.8.1"

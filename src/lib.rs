@@ -12,17 +12,14 @@ pub fn hash(data: &[u8]) -> Result<Vec<u32>, &'static str> {
     if data.is_empty() || !data.len().is_multiple_of(2) {
         return Err("expected whole PCM samples");
     }
-    if !data.len().is_multiple_of(4) {
+    let (samples, tail) = data.as_chunks::<4>();
+    if !tail.is_empty() {
         return Err("expected 32-bit PCM samples");
     }
-    let samples: Vec<_> = data
-        .chunks_exact(4)
-        .map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-        .collect();
-    if samples.iter().any(|s| !s.is_finite()) {
+    if samples.iter().any(|&s| !f32::from_le_bytes(s).is_finite()) {
         return Err("non-finite sample");
     }
-    Ok(algorithm::hash(&samples))
+    Ok(algorithm::hash(samples))
 }
 
 #[cfg(test)]
@@ -38,6 +35,14 @@ mod tests {
             assert_eq!(hash(&sample.to_le_bytes()), Err("non-finite sample"));
         }
         assert_eq!(hash(&[0; 4]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn validates_unaligned_input_and_samples_past_the_last_frame() {
+        let mut buffer = vec![0; 1 + 4 * 2049];
+        assert_eq!(hash(&buffer[1..]), Ok(vec![0]));
+        buffer[1 + 4 * 2048..].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert_eq!(hash(&buffer[1..]), Err("non-finite sample"));
     }
 
     #[test]
