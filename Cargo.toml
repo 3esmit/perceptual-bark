@@ -1,11 +1,11 @@
 [package]
-name = "perceptual-bark"
+name = "bark"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Haitsma–Kalker audio fingerprints in Rust using the libpHash Bark band mapping."
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/3esmit/perceptual-bark"
+repository = "https://github.com/3esmit/rust-bark"
 
 [dependencies]
-rustfft = "6.4"
+multiversion = "=0.8.1"
