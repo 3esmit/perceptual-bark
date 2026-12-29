@@ -1,42 +1,29 @@
 //! Haitsma–Kalker audio fingerprints compatible with libpHash's ph_audiohash.
 
-use std::{f64::consts::TAU, sync::LazyLock};
+use std::sync::LazyLock;
 
-const RATE: f64 = 8000.0;
 const FRAME: usize = 2048; // nearest power of two to 0.37 seconds
 const HOP: usize = 256; // 32 ms
 const QUARTER: usize = FRAME / 4;
 const BINS: usize = QUARTER + 1;
 const BANDS: usize = 33;
 
-fn bark(hz: f64) -> f64 {
-    // Evaluate asinh on the positive frequency range with the same
-    // cancellation-resistant identities as the reference math library.
-    let x = hz / 600.0;
-    let root = (1.0 + x * x).sqrt();
-    if x > 2.0 {
-        6.0 * (2.0 * x + 1.0 / (x + root)).ln()
-    } else {
-        6.0 * (x + x * x / (1.0 + root)).ln_1p()
+// Equal-energy frames expose even one-ULP changes in platform math functions.
+// Store the Hamming window, FFT sines and cosines, and Bark weights in that
+// order. Decode the reference values at compile time on every target.
+// See tools/generate_coefficients.py for the formulas and reproduction steps.
+const COUNT: usize = 2 * FRAME + BINS * BANDS;
+static COEFFICIENTS: [f64; COUNT] = {
+    let bytes: &[u8; COUNT * 8] = include_bytes!("coefficients.bin");
+    let (words, _) = bytes.as_chunks::<8>();
+    let mut values = [0.0; COUNT];
+    let mut i = 0;
+    while i < COUNT {
+        values[i] = f64::from_le_bytes(words[i]);
+        i += 1;
     }
-}
-
-// libpHash scales the bin index by half the FFT length and leaves all
-// weights beyond bin 512 at zero. Preserve this mapping for stored hashes.
-static WEIGHTS: LazyLock<Vec<[f64; BANDS]>> = LazyLock::new(|| {
-    let low = bark(300.0);
-    let step = (bark(2000.0) - low) / (BANDS - 1) as f64;
-    (0..BINS)
-        .map(|bin| {
-            let position = bark(bin as f64 * RATE / (FRAME / 2) as f64);
-            std::array::from_fn(|band| {
-                let offset = (position - (low + band as f64 * step)) / 1.06;
-                let exponent = (-2.5 * (offset - 0.5)).min(offset + 0.5).min(0.0);
-                10.0_f64.powf(exponent)
-            })
-        })
-        .collect()
-});
+    values
+};
 
 // Preserve the butterfly order and positive phase of libpHash's radix-2
 // FFT. A different but mathematically equivalent factorization can change
@@ -48,11 +35,14 @@ struct Plan {
 }
 
 static PLAN: LazyLock<Plan> = LazyLock::new(|| {
-    // Store twiddles in stage order to keep each butterfly pass contiguous.
+    let (window, twiddles) = COEFFICIENTS[..2 * FRAME].split_at(FRAME);
+    let (sines, cosines) = twiddles.split_at(FRAME / 2);
+    // Each stage takes a power-of-two stride through the same twiddles.
     let (sin, cos) = (0..FRAME.ilog2())
         .flat_map(|stage| {
             let half = 1 << stage;
-            (0..half).map(move |i| (TAU * i as f64 / (2 * half) as f64).sin_cos())
+            let stride = FRAME / (2 * half);
+            (0..half).map(move |i| (sines[i * stride], cosines[i * stride]))
         })
         .unzip();
     Plan {
@@ -63,9 +53,8 @@ static PLAN: LazyLock<Plan> = LazyLock::new(|| {
         samples: (0..QUARTER)
             .map(|i| {
                 let index = i.reverse_bits() >> (usize::BITS - QUARTER.ilog2());
-                let window = [0, 2 * QUARTER, QUARTER, 3 * QUARTER]
-                    .map(|d| 0.54 - 0.46 * (TAU * (index + d) as f64 / (FRAME - 1) as f64).cos());
-                (index, window)
+                let weights = [0, 2 * QUARTER, QUARTER, 3 * QUARTER].map(|d| window[index + d]);
+                (index, weights)
             })
             .collect(),
     }
@@ -186,11 +175,12 @@ pub fn hash(pcm: &[[u8; 4]]) -> Vec<u32> {
         return Vec::new();
     }
     let plan = &*PLAN;
+    let (bark_weights, _) = COEFFICIENTS[2 * FRAME..].as_chunks::<BANDS>();
     let mut previous = [0.0; BANDS];
     let mut words = Vec::with_capacity(1 + (pcm.len() - FRAME) / HOP);
     for frame in pcm.windows(FRAME).step_by(HOP) {
         let mut current = [0.0; BANDS];
-        for (magnitude, weights) in spectrum(frame, plan).into_iter().zip(WEIGHTS.iter()) {
+        for (magnitude, weights) in spectrum(frame, plan).into_iter().zip(bark_weights) {
             for band in 0..BANDS {
                 current[band] += magnitude * weights[band];
             }
